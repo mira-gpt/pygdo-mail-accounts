@@ -1,0 +1,87 @@
+import asyncio
+from html import escape
+
+from gdo.base.Application import Application
+from gdo.base.Logger import Logger
+from gdo.mail.Mail import Mail
+from gdo.mail_accounts.GDO_MailResetBudget import GDO_MailResetBudget
+from gdo.mail_accounts.scripts.policy import external_contact, valid_password
+from gdo.mail_accounts.transport import BrokerError, broker
+from gdo.mail_accounts.web import MailWebForm, Secret
+from gdo.message.GDT_HTML import GDT_HTML
+
+
+class reset(MailWebForm):
+    def _render_setup(self, form, mailbox):
+        mod = self.gdo_module()
+        host_imap = mod.get_config_val('imap_host') or ''
+        host_smtp = mod.get_config_val('smtp_host') or ''
+        imap = f'{host_imap}:{mod.get_config_val("imap_port")} (TLS)'
+        smtp = f'{host_smtp}:{mod.get_config_val("smtp_port")} (STARTTLS required)'
+        form.add_field(GDT_HTML().html(
+            f'<p>Mailbox and login: <strong>{escape(mailbox)}</strong><br>'
+            f'IMAP: {escape(imap)}<br>SMTP submission: {escape(smtp)}</p>'
+            if host_imap and host_smtp else
+            f'<p>Mailbox and login: <strong>{escape(mailbox)}</strong>. '
+            'IMAP and SMTP hosts have not been configured.</p>'))
+
+    def gdo_create_form(self, form):
+        form.add_fields(
+            Secret('gdo_password').maxlen(128).not_null().label('mail_accounts_gdo_password')
+            .attr('autocomplete', 'current-password'),
+            Secret('mail_password').minlen(15).maxlen(128).not_null().label('mail_accounts_new_password')
+            .attr('autocomplete', 'new-password'),
+            Secret('repeat_password').minlen(15).maxlen(128).not_null().label('mail_accounts_repeat_password')
+            .attr('autocomplete', 'new-password'),
+        )
+        super().gdo_create_form(form)
+
+    async def render_page(self):
+        owner = int(self._env_user.get_id())
+        try:
+            result = await asyncio.to_thread(broker, 'owner', 'status', owner)
+        except BrokerError:
+            self.err('err_mail_accounts_not_linked')
+            return self.empty()
+        form = self.get_form()
+        self._render_setup(form, result['mailbox'])
+        return form
+
+    async def form_submitted(self):
+        user = self._env_user
+        owner = int(user.get_id())
+        current = self.param_val('gdo_password')
+        password = self.param_val('mail_password')
+        repeat = self.param_val('repeat_password')
+        self.forget()
+        if not GDO_MailResetBudget.take(owner):
+            self.err('err_mail_accounts_rate')
+        elif not self.reauthenticated(current):
+            self.err('err_mail_accounts_reauth')
+        elif not valid_password(password) or password != repeat or password == current:
+            self.err('err_mail_accounts_password')
+        else:
+            try:
+                # The form cannot supply an owner ID or mailbox selector.
+                result = await asyncio.to_thread(broker, 'owner', 'status', owner)
+                contact = user.get_mail()
+                if not external_contact(contact, result['mailbox']):
+                    self.err('err_mail_accounts_contact')
+                    return self.get_form()
+                await asyncio.to_thread(broker, 'owner', 'reset', owner, password=password)
+            except BrokerError:
+                self.err('err_mail_accounts_unconfirmed')
+                return self.get_form()
+            Logger.message(f'mail_accounts reset owner={owner}')
+            try:
+                sender = Application.config('mail.sender')
+                queued = bool(sender) and Mail().sender(sender).recipient(contact).subject('Mailbox password changed').body(
+                    'Your linked mailbox password was changed. If that was not you, contact support.'
+                ).lazy().send(allow_debug=False)
+            except Exception:
+                queued = False
+            if not queued:
+                Logger.warning(f'mail_accounts notification not queued owner={owner}')
+                self.err('err_mail_accounts_notification')
+            self.msg('msg_mail_accounts_password')
+        return await self.render_page()

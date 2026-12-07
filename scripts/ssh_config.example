@@ -1,0 +1,17 @@
+Host mail-accounts-admin
+    HostName mail.example.invalid
+    User mail-gdo-admin
+    IdentityFile /etc/pygdo-mail-accounts/admin.key
+
+Host mail-accounts-owner
+    HostName mail.example.invalid
+    User mail-gdo-owner
+    IdentityFile /etc/pygdo-mail-accounts/owner.key
+
+Host mail-accounts-*
+    IdentitiesOnly yes
+    UserKnownHostsFile /etc/pygdo-mail-accounts/known_hosts
+    StrictHostKeyChecking yes
+    BatchMode yes
+    ClearAllForwardings yes
+    RequestTTY no
