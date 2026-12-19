@@ -4,6 +4,32 @@ import unicodedata
 
 
 LOCAL_PART = re.compile(r'[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)*', re.ASCII)
+RESERVED = frozenset('abuse admin administrator contact daemon hostmaster info mail mailer-daemon '
+                     'noreply no-reply postmaster root security support webmaster www'.split())
+
+
+def alias_error(username, domain):
+    if not valid_local(username) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{1,63}', username):
+        return 'invalid'
+    if username in RESERVED:
+        return 'reserved'
+    if not isinstance(domain, str) or not re.fullmatch(r'[a-z0-9.-]{1,50}', domain) or len(username + '@' + domain) > 100:
+        return 'invalid'
+    return None
+
+
+def valid_target(address, domain):
+    # One external address only: never allow a list, pipe, file or local alias loop.
+    if not isinstance(address, str) or len(address) > 96 or not address.isascii():
+        return False
+    local, _, host = address.partition('@')
+    host = host.casefold().rstrip('.')
+    for blocked in (domain.casefold().rstrip('.'), 'mira-gpt.org'):
+        if host == blocked or host.endswith('.' + blocked):
+            return False
+    return (re.fullmatch(r'[A-Za-z0-9_+-]+(?:\.[A-Za-z0-9_+-]+)*', local) is not None
+            and re.fullmatch(r'(?:[a-zA-Z0-9][a-zA-Z0-9-]*\.)+[a-zA-Z]{2,}', host) is not None
+            and external_contact(address, 'alias@' + domain))
 
 
 def valid_local(value):

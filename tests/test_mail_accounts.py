@@ -6,6 +6,11 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from gdo.base.Application import Application
+from gdo.base.Render import Mode
+from gdo.mail_accounts.method.enable_alias import enable_alias
+from gdo.mail_accounts.method.create import create
+from gdo.mail_accounts.module_mail_accounts import module_mail_accounts
+from gdo.net.GDT_Domain import GDT_Domain
 from gdo.mail_accounts.method.reset import reset
 from gdo.mail_accounts.scripts.box5_mail_accounts import Rejected, parse_request, password_hash, perform
 from gdo.mail_accounts.scripts.policy import external_contact, valid_password
@@ -29,6 +34,7 @@ class Cursor:
 
 class MailboxTest(unittest.TestCase):
     def setUp(self):
+        Application.mode(Mode.render_html)
         self.db = sqlite3.connect(':memory:')
         self.addCleanup(self.db.close)
         self.db.executescript("""
@@ -47,6 +53,217 @@ class MailboxTest(unittest.TestCase):
 
     def provision(self, owner, username):
         return self.run_request('admin', op='provision', owner=owner, actor=100, username=username)
+
+    def enable(self, **overrides):
+        data = dict(op='enable', owner=1, domain=DOMAIN, username='alice', target='a+b@elsewhere.invalid')
+        return self.run_request('alias', **(data | overrides))
+
+    def test_forwarding_never_replaces_an_existing_address(self):
+        self.db.executescript("""
+            ALTER TABLE aliases ADD COLUMN domain INTEGER;
+            ALTER TABLE aliases ADD COLUMN destination TEXT;
+            CREATE TABLE gdo_alias_owner(owner_id INTEGER PRIMARY KEY, source TEXT UNIQUE);
+        """)
+        self.provision(4, 'bob')
+        self.assertEqual('taken', self.enable(username='bob')['error'])
+        self.assertEqual('alice@test.invalid', self.enable()['alias'])
+        self.assertEqual('taken', self.enable(owner=2)['error'])
+        self.assertEqual('linked', self.enable(username='renamed')['error'])
+        self.assertEqual([(1, 'alice@test.invalid', 'a+b@elsewhere.invalid')],
+                         self.db.execute('SELECT domain,source,destination FROM aliases').fetchall())
+        with self.assertRaises(Rejected):
+            self.provision(5, 'alice')
+
+    def test_alias_denies_wrong_domain_role_or_target(self):
+        for fields in (dict(domain='other.invalid'), dict(username='postmaster'), dict(username='bad name'),
+                       dict(target='a@TEST.invalid'), dict(target='a@t.invalid,b@t.invalid'),
+                       dict(target='a@sub.test.invalid'), dict(target='a@MIRA-GPT.ORG'),
+                       dict(target='a@mogwai.mira-gpt.org'), dict(target='a@mira-gpt.org.'),
+                       dict(target='|exec@bad.invalid'), dict(op='reset')):
+            with self.subTest(fields=fields), self.assertRaises(Rejected):
+                self.enable(**fields)
+        with self.assertRaises(Rejected):
+            self.run_request('owner', op='enable', owner=1, domain=DOMAIN, username='alice', target='a@b.invalid')
+
+    def test_mira_mail_sidebar(self):
+        module = module_mail_accounts()
+        with (patch.object(Application, 'get_current_user') as current,
+              patch.object(module, 'href', side_effect=lambda action: '/' + action),
+              patch('gdo.ui.WithIcon.t', return_value=''),
+              patch.dict('os.environ', {}, clear=True)):
+            user = current.return_value
+            user.is_deleted.return_value = False
+            user.get_server.return_value.get_connector_name.return_value = 'Web'
+            page = Mock()
+            add = page._right_bar.add_field
+            module.gdo_init_sidebar(page)
+            add.assert_not_called()
+            with patch.dict('os.environ', PYGDO_MAIL_ACCOUNTS_ALIASES='1'):
+                module.gdo_init_sidebar(page)
+                self.assertEqual('/enable_alias', add.call_args.args[0].get_href())
+                add.reset_mock()
+                with patch.dict('os.environ', PYGDO_MAIL_ACCOUNTS_MAILBOXES='1'):
+                    user.is_authenticated.return_value = False
+                    module.gdo_init_sidebar(page)
+                    user.is_authenticated.return_value = True
+                    user.is_member.return_value = False
+                    module.gdo_init_sidebar(page)
+                    add.assert_not_called()
+                    user.is_member.return_value = True
+                    module.gdo_init_sidebar(page)
+                    add.assert_called_once()
+                    self.assertEqual('/create', add.call_args.args[0].get_href())
+
+    def test_web_pilot_is_scoped_to_owners(self):
+        settings = {'owners': [12], 'mailboxes': True, 'aliases': True}
+        user = Mock()
+        user.is_deleted.return_value = False
+        user.get_server.return_value.get_connector_name.return_value = 'web'
+        with (patch.object(Application, 'IS_HTTP', True),
+              patch.object(Application, 'domain', return_value=DOMAIN),
+              patch('gdo.mail_accounts.transport.site_config', return_value=settings),
+              patch('gdo.mail_accounts.transport.subprocess.run') as run):
+            user.get_id.return_value = '13'
+            self.assertFalse(module_mail_accounts.is_web_member(user))
+            with self.assertRaises(BrokerError):
+                broker('owner', 'status', 13)
+            run.assert_not_called()
+            user.get_id.return_value = '12'
+            self.assertTrue(module_mail_accounts.is_web_member(user))
+            self.assertEqual([], module_mail_accounts().gdo_user_config())
+
+    def test_domain_validation(self):
+        for value in ('', None, 'Example.org', 'a-b.sub.example.org'):
+            self.assertTrue(GDT_Domain('domain').validate(value))
+        for value in ('localhost', 'https://test.org', 'a@b.org', 'test.org:25', '1.2.3.4',
+                      '-a.org', 'a-.org', 'a..org', 'a.org.', 'a.org\n', 'a' * 64 + '.org'):
+            self.assertFalse(GDT_Domain('domain').validate(value), value)
+
+    def test_preview_uses_domain_override_and_fallback(self):
+        module = module_mail_accounts()
+        field = module.config_column('mail_domain')
+        self.assertFalse(field.validate('a' * 49 + '.org'))
+        form = Mock()
+        with (patch.object(Application, 'domain', return_value='www.test.invalid'),
+              patch.object(Application, 'IS_HTTP', True), patch.object(module, 'add_js'),
+              patch('gdo.mail_accounts.module_mail_accounts.t', return_value='Label')):
+            self.assertEqual('www.test.invalid', module.mail_domain())
+            field.val('TEST.invalid')
+            module.preview_alias(form)
+            form.get_field.return_value.attr.assert_any_call('data-alias-domain', DOMAIN)
+
+    def test_alias_web_identity_and_confirmation(self):
+        method = object.__new__(enable_alias)
+        method._raw_args = SimpleNamespace(args={'mail_price':['0']})
+        module = module_mail_accounts()
+        module.config_column('mail_domain').val('TEST.invalid')
+        method.gdo_module = Mock(return_value=module)
+        user = method._env_user = Mock()
+        user.is_deleted.return_value = False
+        user.get_server.return_value.get_connector_name.return_value = 'Web'
+        user.get_name.return_value = 'Alice'
+        user.get_id.return_value = '12'
+        method.msg = Mock()
+        method.err = Mock()
+        with (patch.object(Application, 'domain', return_value='www.test.invalid'),
+              patch.object(module_mail_accounts, 'aliases_enabled', return_value=True) as enabled,
+              patch('gdo.mail_accounts.activation.broker', return_value={'alias':'alice@test.invalid'}) as call):
+            user.is_authenticated.return_value = False
+            asyncio.run(method.form_submitted())
+            user.is_authenticated.return_value = True
+            user.get_mail.return_value = None
+            asyncio.run(method.form_submitted())
+            user.get_mail.return_value = 'a@elsewhere.invalid'
+            user.get_server.return_value.get_connector_name.return_value = 'Telegram'
+            asyncio.run(method.form_submitted())
+            user.get_server.return_value.get_connector_name.return_value = 'Web'
+            user.get_mail.return_value = 'a@mogwai.mira-gpt.org'
+            asyncio.run(method.form_submitted())
+            method.err.assert_called_with('err_mail_alias_contact')
+            user.get_mail.return_value = 'a@elsewhere.invalid'
+            enabled.return_value = False
+            asyncio.run(method.form_submitted())
+            call.assert_not_called()
+            enabled.return_value = True
+            asyncio.run(method.form_submitted())
+            call.assert_called_once_with('alias', 'enable', 12, domain=DOMAIN, username='alice', target='a@elsewhere.invalid')
+            method.msg.assert_called_once()
+
+    def test_self_service_mailbox(self):
+        self.db.executescript("""
+            ALTER TABLE aliases ADD COLUMN domain INTEGER;
+            ALTER TABLE aliases ADD COLUMN destination TEXT;
+        """)
+        data = dict(op='create', owner=1, domain=DOMAIN, username='alice', password=PASSWORD)
+        for bad in (dict(domain='other.invalid'), dict(username='postmaster'), dict(password='short'),
+                    dict(actor=1)):
+            with self.assertRaises(Rejected):
+                self.run_request('create', **(data | bad))
+        with self.assertRaises(Rejected):
+            self.run_request('owner', **data)
+        self.assertEqual('alice@test.invalid', self.run_request('create', **data)['mailbox'])
+        self.assertEqual('linked', self.run_request('create', **data)['error'])
+        self.assertEqual('taken', self.run_request('create', **(data | dict(owner=2)))['error'])
+        self.assertEqual([('alice@test.invalid', 'alice@test.invalid')],
+                         self.db.execute('SELECT source,destination FROM aliases').fetchall())
+        self.assertEqual([('synthetic-hash',)], self.db.execute('SELECT password FROM users').fetchall())
+        self.assertEqual('alice@test.invalid', self.run_request('owner', op='status', owner=1)['mailbox'])
+
+    def test_self_service_form_and_debit(self):
+        method = object.__new__(create)
+        module = module_mail_accounts()
+        module.config_column('mail_domain').val(DOMAIN)
+        method.gdo_module = Mock(return_value=module)
+        self.assertEqual(0, method.price())
+        module.config_column('credits_per_mail_acc').val('5')
+        module.config_column('credits_per_mail_fwd').val('8')
+        self.assertEqual(5, method.price())
+        alias = object.__new__(enable_alias)
+        alias.gdo_module = method.gdo_module
+        self.assertEqual(8, alias.price())
+        user = method._env_user = Mock()
+        user.is_deleted.return_value = False
+        user.get_server.return_value.get_connector_name.return_value = 'Web'
+        user.get_name.return_value = 'Alice'
+        user.get_mail.return_value = 'alice@elsewhere.invalid'
+        user.get_id.return_value = '12'
+        values = dict(gdo_password='web', mail_password=PASSWORD, repeat_password='wrong')
+        method.param_val = values.get
+        method._raw_args = SimpleNamespace(args={'mail_price':['5']})
+        method.forget = Mock()
+        method.reauthenticated = Mock(return_value=True)
+        method.msg, method.err = Mock(), Mock()
+        with (patch.object(module_mail_accounts, 'mailboxes_enabled', return_value=True),
+              patch('gdo.mail_accounts.method.reset.GDO_MailResetBudget.take', return_value=True),
+              patch('gdo.mail_accounts.activation.module_enabled', return_value=True),
+              patch('gdo.mail_accounts.activation.IPC.send'),
+              patch.object(Application, 'db') as database,
+              patch('gdo.mail_accounts.activation.broker') as call):
+            db = database.return_value
+            db.is_in_transaction.return_value = False
+            asyncio.run(method.form_submitted())
+            method.err.assert_called_with('err_mail_accounts_password')
+            values['repeat_password'] = PASSWORD
+            method._raw_args.args['mail_price'] = ['0']
+            asyncio.run(method.form_submitted())
+            method.err.assert_called_with('err_mail_alias_price')
+            db.begin.assert_not_called()
+            method._raw_args.args['mail_price'] = ['5']
+            db.query.return_value.rowcount = 0
+            asyncio.run(method.form_submitted())
+            method.err.assert_called_with('err_mail_alias_credits')
+            call.assert_not_called()
+            db.query.return_value.rowcount = 1
+            call.side_effect = BrokerError('taken')
+            asyncio.run(method.form_submitted())
+            self.assertEqual(2, db.rollback.call_count)
+            db.commit.assert_not_called()
+            call.side_effect = None
+            call.return_value = {'mailbox':'alice@test.invalid'}
+            asyncio.run(method.form_submitted())
+            call.assert_called_with('create', 'create', 12, domain=DOMAIN, username='alice', password=PASSWORD)
+            db.commit.assert_called_once()
+            method.msg.assert_called_once()
 
     def test_alice_can_reset_only_her_mailbox(self):
         self.provision(1, 'alice')

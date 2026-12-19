@@ -1,3 +1,8 @@
+Host mail-accounts-create
+    HostName mail.example.invalid
+    User mail-gdo-create
+    IdentityFile /etc/pygdo-mail-accounts/create.key
+
 Host mail-accounts-admin
     HostName mail.example.invalid
     User mail-gdo-admin
@@ -7,6 +12,11 @@ Host mail-accounts-owner
     HostName mail.example.invalid
     User mail-gdo-owner
     IdentityFile /etc/pygdo-mail-accounts/owner.key
+
+Host mail-accounts-alias
+    HostName mail.example.invalid
+    User mail-gdo-alias
+    IdentityFile /etc/pygdo-mail-accounts/alias.key
 
 Host mail-accounts-*
     IdentitiesOnly yes

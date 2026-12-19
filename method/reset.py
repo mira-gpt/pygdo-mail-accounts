@@ -11,7 +11,7 @@ from gdo.mail_accounts.web import MailWebForm, Secret
 from gdo.message.GDT_HTML import GDT_HTML
 
 
-class reset(MailWebForm):
+class PasswordForm(MailWebForm):
     def _render_setup(self, form, mailbox):
         mod = self.gdo_module()
         host_imap = mod.get_config_val('imap_host') or ''
@@ -36,6 +36,16 @@ class reset(MailWebForm):
         )
         super().gdo_create_form(form)
 
+    def password_error(self, owner, current, password, repeat):
+        if not GDO_MailResetBudget.take(owner):
+            return 'err_mail_accounts_rate'
+        if not self.reauthenticated(current):
+            return 'err_mail_accounts_reauth'
+        if not valid_password(password) or password != repeat or password == current:
+            return 'err_mail_accounts_password'
+
+
+class reset(PasswordForm):
     async def render_page(self):
         owner = int(self._env_user.get_id())
         try:
@@ -54,12 +64,8 @@ class reset(MailWebForm):
         password = self.param_val('mail_password')
         repeat = self.param_val('repeat_password')
         self.forget()
-        if not GDO_MailResetBudget.take(owner):
-            self.err('err_mail_accounts_rate')
-        elif not self.reauthenticated(current):
-            self.err('err_mail_accounts_reauth')
-        elif not valid_password(password) or password != repeat or password == current:
-            self.err('err_mail_accounts_password')
+        if error := self.password_error(owner, current, password, repeat):
+            self.err(error)
         else:
             try:
                 # The form cannot supply an owner ID or mailbox selector.

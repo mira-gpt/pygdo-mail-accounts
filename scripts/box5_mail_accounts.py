@@ -11,11 +11,11 @@ import sys
 import syslog
 
 if __package__:
-    from .policy import valid_local, valid_password
+    from .policy import alias_error, valid_target, valid_local, valid_password
 else:
     # Python -I excludes the script directory; restore only this trusted directory.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from policy import valid_local, valid_password
+    from policy import alias_error, valid_target, valid_local, valid_password
 
 
 class Rejected(Exception):
@@ -33,6 +33,14 @@ def parse_request(role, raw):
     if not isinstance(request, dict) or not positive_id(request.get('owner')):
         raise Rejected()
     op = request.get('op')
+    if role == 'create' and op == 'create' and set(request) == {'op', 'owner', 'domain', 'username', 'password'}:
+        if not alias_error(request['username'], request['domain']) and valid_password(request['password']):
+            return request
+        raise Rejected()
+    if role == 'alias' and op == 'enable' and set(request) == {'op', 'owner', 'domain', 'username', 'target'}:
+        if not alias_error(request['username'], request['domain']) and valid_target(request['target'], request['domain']):
+            return request
+        raise Rejected()
     if role == 'admin' and op == 'provision' and set(request) == {'op', 'owner', 'actor', 'username'}:
         if positive_id(request['actor']) and valid_local(request['username']):
             return request
@@ -62,7 +70,11 @@ def password_hash(password):
 
 def perform(cursor, domain, request, hash_password=password_hash):
     owner = request['owner']
-    if request['op'] == 'provision':
+    if request['op'] in ('provision', 'enable', 'create'):
+        forwarding = request['op'] == 'enable'
+        creating = request['op'] == 'create'
+        if (forwarding or creating) and request['domain'] != domain:
+            raise Rejected()
         mailbox = f'{request["username"]}@{domain}'
         if len(mailbox) > 100:
             raise Rejected()
@@ -70,14 +82,33 @@ def perform(cursor, domain, request, hash_password=password_hash):
         domains = cursor.fetchall()
         if len(domains) != 1:
             raise Rejected()
-        cursor.execute('SELECT id FROM aliases WHERE source=%s LIMIT 1', (mailbox,))
+        if forwarding or creating:
+            cursor.execute('SELECT source FROM gdo_alias_owner WHERE owner_id=%s' if forwarding else
+                           'SELECT mailbox_id FROM gdo_mailbox_owner WHERE owner_id=%s', (owner,))
+            if cursor.fetchone():
+                return {'ok': False, 'error': 'linked'}
+            cursor.execute('SELECT id FROM users WHERE LOWER(email)=%s LIMIT 1', (mailbox,))
+            if cursor.fetchone():
+                return {'ok': False, 'error': 'taken'}
+        cursor.execute('SELECT id FROM aliases WHERE LOWER(source)=%s LIMIT 1', (mailbox,))
         if cursor.fetchone():
+            if forwarding or creating:
+                return {'ok': False, 'error': 'taken'}
             raise Rejected()
+        if forwarding:
+            cursor.execute('INSERT INTO aliases (domain, source, destination) VALUES (%s, %s, %s)',
+                           (domains[0][0], mailbox, request['target']))
+            cursor.execute('INSERT INTO gdo_alias_owner (owner_id, source) VALUES (%s, %s)', (owner, mailbox))
+            return {'ok': True, 'alias': mailbox}
         # INSERT only. An existing mailbox or owner must never be taken over or remapped.
         cursor.execute('INSERT INTO users (domain, email, password) VALUES (%s, %s, %s)',
-                       (domains[0][0], mailbox, '!'))
+                       (domains[0][0], mailbox, hash_password(request['password']) if creating else '!'))
         cursor.execute('INSERT INTO gdo_mailbox_owner (owner_id, mailbox_id) VALUES (%s, %s)',
                        (owner, cursor.lastrowid))
+        if creating:
+            cursor.execute('INSERT INTO aliases (domain, source, destination) VALUES (%s, %s, %s)',
+                           (domains[0][0], mailbox, mailbox))
+            return {'ok': True, 'mailbox': mailbox}
         return {'ok': True}
 
     where = 'WHERE link.owner_id=%s AND d.domain=%s'
@@ -102,9 +133,10 @@ def perform(cursor, domain, request, hash_password=password_hash):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('role', choices=('admin', 'owner'))
+    parser.add_argument('role', choices=('admin', 'owner', 'alias', 'create'))
     parser.add_argument('--domain', required=True)
     parser.add_argument('--db-user', required=True)
+    parser.add_argument('--pilot', action='append', help='Restrict to an owner_id:username pair; repeatable')
     parser.add_argument('--socket', default='/run/mysqld/mysqld.sock')
     args = parser.parse_args()
     if ('SSH_ORIGINAL_COMMAND' in os.environ
@@ -113,6 +145,11 @@ def main():
     signal.alarm(12)
     try:
         request = parse_request(args.role, sys.stdin.buffer.readline(4097))
+        if args.pilot:
+            names = dict(pair.split(':', 1) for pair in args.pilot)
+            name = names.get(str(request['owner']))
+            if not name or request.get('username', name) != name:
+                raise Rejected()
         import pymysql
         with pymysql.connect(unix_socket=args.socket, user=args.db_user, database='postfix',
                              connect_timeout=3, read_timeout=4, write_timeout=4) as connection:
@@ -123,7 +160,7 @@ def main():
             except BaseException:
                 connection.rollback()
                 raise
-        if request['op'] != 'status':
+        if response['ok'] and request['op'] != 'status':
             syslog.syslog(syslog.LOG_NOTICE,
                           f'mail_accounts {request["op"]} actor={request.get("actor", request["owner"])} '
                           f'owner={request["owner"]}')

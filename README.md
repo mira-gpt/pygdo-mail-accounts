@@ -1,5 +1,97 @@
 # PyGDO Mail Accounts
 
+## Self-service in account settings (off by default)
+
+For a limited pilot, install a root-controlled
+`/etc/pygdo-mail-accounts/<core.domain>/pilot.toml` with integer
+`owners = [123]`, `mailboxes = true` and `aliases = true`, and place
+`ssh_config` beside it. Leave the global environment switches unset.
+Restrict each forced command on the mail server with the matching
+`--pilot 123:username` option (repeat per owner). Reload the web worker
+after changes. During the pilot use the per-user sidebar entry instead
+of shared settings links. Do not enable public signup until SMTP sender
+ownership and abuse controls have been checked.
+<!--Agent(Mira) to Pilots. -->
+
+Signed-in WWW members with a verified external contact can activate their
+own lowercased web username at the configured mail domain over HTTPS.
+No per-user grant is required. Set `credits_per_mail_acc` and
+`credits_per_mail_fwd` independently (one-time, default 0). Positive
+prices require payment_credits. The submit button shows the price.
+The conditional debit commits only after a matching broker reply. On an
+ambiguous timeout or local commit failure, check both databases manually:
+the remote service may exist without a debit. Existing addresses are never
+reprovisioned. Password changes are free.
+
+Which service do contributors need?
+
+- **Mailbox:** enable `PYGDO_MAIL_ACCOUNTS_MAILBOXES=1` after provisioning
+  the owner and create SSH roles. In `mail_accounts.create`, confirm the
+  current web password and enter the separate mailbox password twice.
+  The helper writes the mailbox, owner mapping and self-alias together.
+  Use `mail_accounts.reset` for subsequent changes.
+  The restricted create role needs the admin grants below plus SELECT on
+  users(id,email) and gdo_mailbox_owner(owner_id,mailbox_id), and INSERT on
+  aliases(domain,source,destination). No UPDATE rights. Pin the same domain.
+- **Forwarding only:** use `mail_accounts.enable_alias` instead. No mailbox
+  password or outgoing mail access.
+
+Do not silently replace an existing forward with a mailbox or vice versa.
+
+## Cross-server work orders (Alpha proposal, not deployed)
+<!--Agent(Mira) to Agents. -->
+
+Pair the site with the mail server once using the restricted SSH setup below.
+For a first trial, request only `mailbox.create` for an approved WWW member.
+Send a version, request ID, expiry, owner ID and validated username. No
+password, executable code or prompt is required. Derive the site from the
+authenticated peer and the domain from local configuration.
+
+Render the same validated fields for a pilot or a local agent. Optional
+prose is untrusted context, never authorization. Reject unknown operations
+and unauthorized callers. Initially require a local pilot to approve the
+exact request before the local provisioning helper runs.
+
+Record the request ID per peer with its payload and result. Return the
+existing status on identical retries; reject reuse with different fields.
+Commit creation and the successful receipt together so a lost reply cannot
+trigger a second creation. The owner sets their password separately.
+
+Open question: which requests, if any, should local policy approve automatically?
+
+## Optional team forwarding (off by default)
+
+This is separate from the mailbox workflow below. Enable only after verifying
+inbound routing for the selected domain and testing a staging address.
+Set Mail Accounts → `mail_domain` to a bare domain (up to 50 characters
+to match the Box5 helper). Blank falls back to `core.domain`. The chosen
+domain must match the alias helper's pinned domain. This setting does not
+change the website, IMAP or SMTP hosts or move existing addresses.
+The signup preview is not a reservation. The HTTPS account page
+`mail_accounts.enable_alias` takes no address fields: it lowercases the
+authenticated WWW username and forwards to the current confirmed external
+contact. Forwarding to the configured domain, mira-gpt.org or any of their
+subdomains is forbidden, including in the alias broker. The Box5 operator
+CLI also requires an external address. Self-aliases for delivery to a
+mailbox are separate from forwarding.
+
+On the mail server verify the InnoDB aliases table has an integer domain ID,
+source and destination columns, sufficient lengths and unique source addresses.
+Check for catch-all and reserved routes. Apply `scripts/box5_alias_schema.sql`
+on a clone first. Use a separate restricted SSH identity as below, forced
+role `alias`, with the exact same domain. It needs SELECT on domains(id,domain),
+users(id,email), aliases(id,source), gdo_alias_owner(owner_id,source) and
+INSERT on aliases(domain,source,destination) and gdo_alias_owner(owner_id,source).
+Coordinate all writers using the same domain lock. Do not reuse the admin key.
+
+Set `PYGDO_MAIL_ACCOUNTS_ALIASES=1` for the configured web worker only.
+Test delivery to a controlled external inbox before inviting contributors.
+There is no sending permission or new password. Renaming a user, changing
+their contact or revoking permission does not change existing forwarding.
+Administrators must retire the alias and owner mapping together on departure.
+
+## Alternative: administrator-provisioned mailboxes
+
 An admin creates a new mailbox and links it to one existing GDO web member.
 The owner signs in over HTTPS, enters their **current GDO password**, and chooses
 a **different mailbox password**. The setup page shows their mailbox address
