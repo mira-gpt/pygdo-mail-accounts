@@ -29,13 +29,20 @@ def pilot():
     return site_config(Application.domain()) if Application.IS_HTTP else {}
 
 
+def pilot_allows(settings, owner, role):
+    if not settings or int(owner) in settings['owners']:
+        return True
+    flag = {'create': 'public_create', 'owner': 'public_reset'}.get(role)
+    return bool(flag and settings.get('mailboxes') is True and settings.get(flag) is True)
+
+
 class BrokerError(Exception):
     pass
 
 
 def broker(role, operation, owner, **fields):
     settings = pilot()
-    if settings and int(owner) not in settings['owners']:
+    if not pilot_allows(settings, owner, role):
         raise BrokerError()
     config = settings.get('ssh_config') or os.environ.get('PYGDO_MAIL_ACCOUNTS_SSH_CONFIG')
     if not config or not os.path.isabs(config):

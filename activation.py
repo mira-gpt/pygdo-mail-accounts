@@ -42,10 +42,13 @@ class Activation:
 
     def gdo_has_permission(self, user):
         mod = self.gdo_module()
-        enabled = mod.mailboxes_enabled() if self.mailbox else mod.aliases_enabled()
-        return enabled and mod.is_web_member(user)
+        if self.mailbox:
+            return mod.can_create_mailbox(user)
+        return mod.aliases_enabled() and mod.is_web_member(user)
 
     def address(self):
+        if self.mailbox and not self._env_user.is_member():
+            return f'guest-{int(self._env_user.get_id())}', self.gdo_module().mail_domain()
         name = self._env_user.get_name() or ''
         return name.lower() if name.isascii() else '', self.gdo_module().mail_domain()
 
@@ -54,7 +57,11 @@ class Activation:
         return int(self.gdo_module().get_config_value(key))
 
     def gdo_create_form(self, form):
-        form.text('mail_create_description' if self.mailbox else 'mail_alias_description')
+        description = 'mail_create_description' if self.mailbox else 'mail_alias_description'
+        if self.mailbox and not self._env_user.is_member():
+            description = ('mail_guest_description' if self.gdo_module().can_reset_mailbox(self._env_user)
+                           else 'mail_guest_create_only')
+        form.text(description)
         form.add_field(GDT_Hidden('mail_price').initial(str(self.price())))
         super().gdo_create_form(form)
 
@@ -77,7 +84,7 @@ class Activation:
         if reason:
             return self.err('err_mail_alias_' + reason)
         target = user.get_mail()
-        if not valid_target(target, domain):
+        if (not self.mailbox or user.is_member()) and not valid_target(target, domain):
             return self.err('err_mail_alias_contact')
         price = self.price()
         if self._raw_args.args.get('mail_price') != [str(price)]:

@@ -1,5 +1,5 @@
 module_mail_accounts = "Mail accounts"
-link_mira_mail = "Mira-Mail"
+link_mira_mail = "%s Mail"
 mail_domain = "Team email domain (empty = website domain)"
 mt_mail_accounts_enable_alias = "Team email forwarding"
 md_mail_accounts_enable_alias = "Enable a team address"
@@ -42,3 +42,6 @@ err_mail_accounts_unconfirmed = "The mail server did not confirm the change. Che
 err_mail_accounts_notification = "The password changed, but the security notification could not be queued."
 msg_mail_accounts_provision = "Mailbox created and linked. Its owner can choose a password on the mailbox setup page."
 msg_mail_accounts_password = "Mailbox password changed."
+allow_guest_mailboxes = "Allow signed-in guests to create mailboxes and reset their mailbox passwords without a verified external email"
+mail_guest_create_only = "Confirm your guest password and choose a different mailbox password (15–128 characters). Keep both safe. Password resets and forwarding are unavailable for this account."
+mail_guest_description = "Confirm your guest password and choose a different mailbox password (15–128 characters). To reset it later, select “Mailbox setup and password” and enter your guest password. Guests cannot set up forwarding."

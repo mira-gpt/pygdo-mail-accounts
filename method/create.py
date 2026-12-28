@@ -7,12 +7,16 @@ from gdo.ui.GDT_Link import GDT_Link
 class create(Activation, PasswordForm):
     mailbox = True
 
+    def allowed_account(self, user):
+        return self.gdo_has_permission(user)
+
     def gdo_create_form(self, form):
         super().gdo_create_form(form)
         mod = self.gdo_module()
-        if mod.aliases_enabled():
+        if mod.aliases_enabled() and mod.is_web_member(self._env_user):
             form.actions().add_field(GDT_Link().href(mod.href('enable_alias')).text('md_mail_accounts_enable_alias'))
-        form.actions().add_field(GDT_Link().href(mod.href('reset')).text('md_mail_accounts_reset'))
+        if mod.can_reset_mailbox(self._env_user):
+            form.actions().add_field(GDT_Link().href(mod.href('reset')).text('md_mail_accounts_reset'))
 
     def setup_result(self, address):
         result = GDT_Container()

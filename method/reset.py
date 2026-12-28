@@ -46,6 +46,9 @@ class PasswordForm(MailWebForm):
 
 
 class reset(PasswordForm):
+    def allowed_account(self, user):
+        return self.gdo_module().can_reset_mailbox(user)
+
     async def render_page(self):
         owner = int(self._env_user.get_id())
         try:
@@ -71,7 +74,8 @@ class reset(PasswordForm):
                 # The form cannot supply an owner ID or mailbox selector.
                 result = await asyncio.to_thread(broker, 'owner', 'status', owner)
                 contact = user.get_mail()
-                if not external_contact(contact, result['mailbox']):
+                notify = external_contact(contact, result['mailbox'])
+                if user.is_member() and not notify:
                     self.err('err_mail_accounts_contact')
                     return self.get_form()
                 await asyncio.to_thread(broker, 'owner', 'reset', owner, password=password)
@@ -79,6 +83,9 @@ class reset(PasswordForm):
                 self.err('err_mail_accounts_unconfirmed')
                 return self.get_form()
             Logger.message(f'mail_accounts reset owner={owner}')
+            if not notify:
+                self.msg('msg_mail_accounts_password')
+                return await self.render_page()
             try:
                 sender = Application.config('mail.sender')
                 queued = bool(sender) and Mail().sender(sender).recipient(contact).subject('Mailbox password changed').body(

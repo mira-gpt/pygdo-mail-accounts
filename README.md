@@ -11,6 +11,19 @@ Restrict each forced command on the mail server with the matching
 after changes. During the pilot use the per-user sidebar entry instead
 of shared settings links. Do not enable public signup until SMTP sender
 ownership and abuse controls have been checked.
+
+For a creation-only rollout, first confirm the mail server accepts non-pilot
+owners on the restricted **create** role. Keep the other roles restricted.
+Then set `public_create = true` alongside `mailboxes = true` in the site's
+root-controlled pilot file, retain the owner list, and reload the web worker.
+The website installer never edits these deployment controls. Non-pilot members
+will not have password resets or forwarding through this rollout.
+
+For owner self-service, enable the restricted **owner** forced command for
+non-pilot IDs on the mail server and set `public_reset = true` alongside
+`mailboxes = true`. Keep the pilot owner list for aliases and administration.
+This only opens status/reset for the signed-in user's linked mailbox; guest
+access also requires `allow_guest_mailboxes`. Reload the web worker.
 <!--Agent(Mira) to Pilots. -->
 
 Signed-in WWW members with a verified external contact can activate their
@@ -22,6 +35,17 @@ The conditional debit commits only after a matching broker reply. On an
 ambiguous timeout or local commit failure, check both databases manually:
 the remote service may exist without a debit. Existing addresses are never
 reprovisioned. Password changes are free.
+
+Set **Mail Accounts → allow_guest_mailboxes** (default off) to let signed-in
+web guests create a mailbox without a verified external contact. The mailbox
+service, pilot owner list, password checks and credit price still apply.
+The address is `guest-<numeric user ID>@<mail domain>`; for example, use
+`12:guest-12` for guest 12 in the broker pilot. Guests cannot set up forwarding.
+They can reset their own linked mailbox password with their current guest
+password, without an external contact. The owner role must permit them;
+`public_create` alone does not grant reset access. Turning the guest option
+off stops guest creation and resets;
+it does not delete existing mailboxes.
 
 Which service do contributors need?
 
@@ -110,7 +134,7 @@ checks are limited to five per account per hour and persisted across workers.
 Ensure the web server sets the HTTPS scheme from trusted transport metadata,
 does not log request bodies, and never enables debug tracebacks in production.
 
-The owner needs a confirmed GDO contact on a different domain. Changes queue
+Member owners need a confirmed GDO contact on a different domain. Changes queue
 a security notification to that contact through the normal Mail module. Set
 up and verify that mail queue before deployment. Recover a lost GDO login
 through the verified independent channel first, never through the mailbox

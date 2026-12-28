@@ -132,6 +132,54 @@ class MailboxTest(unittest.TestCase):
             self.assertTrue(module_mail_accounts.is_web_member(user))
             self.assertEqual([], module_mail_accounts().gdo_user_config())
 
+    def test_public_reset_is_separate_from_creation_alias_and_admin(self):
+        from gdo.mail_accounts.transport import pilot_allows
+        settings = {'owners': [12], 'mailboxes': True, 'public_reset': True}
+        self.assertTrue(pilot_allows(settings, 13, 'owner'))
+        for role in ('create', 'alias', 'admin'):
+            self.assertFalse(pilot_allows(settings, 13, role))
+        settings['public_create'] = True
+        self.assertTrue(pilot_allows(settings, 13, 'create'))
+        self.assertFalse(pilot_allows(settings, 13, 'alias'))
+        self.assertFalse(pilot_allows(settings, 13, 'admin'))
+        settings['mailboxes'] = False
+        self.assertFalse(pilot_allows(settings, 13, 'owner'))
+
+    def test_public_create_sidebar_and_broker_keep_other_roles_private(self):
+        settings = {'owners': [12], 'mailboxes': True, 'aliases': True,
+                    'public_create': True, 'ssh_config': '/mock/config'}
+        module = module_mail_accounts()
+        module.config_column('allow_guest_mailboxes').val('1')
+        user = Mock()
+        user.get_id.return_value = '13'
+        user.get_user_type.return_value = 'guest'
+        user.get_server.return_value.get_connector_name.return_value = 'Web'
+        user.is_deleted.return_value = False
+        user.is_authenticated.return_value = True
+        with (patch.object(Application, 'IS_HTTP', True),
+              patch.object(Application, 'domain', return_value=DOMAIN),
+              patch.object(Application, 'get_current_user', return_value=user),
+              patch.object(module, 'href', side_effect=lambda action: '/' + action),
+              patch('gdo.ui.WithIcon.t', return_value=''),
+              patch('gdo.mail_accounts.transport.site_config', return_value=settings),
+              patch('gdo.mail_accounts.transport.subprocess.run') as run):
+            for member in (True, False):
+                user.is_member.return_value = member
+                self.assertFalse(module.can_reset_mailbox(user))
+                page = Mock()
+                module.gdo_init_sidebar(page)
+                self.assertEqual('/create', page._right_bar.add_field.call_args.args[0].get_href())
+                self.assertFalse(module.is_web_member(user))
+            for role, op in (('alias', 'enable'), ('owner', 'reset'), ('admin', 'provision')):
+                with self.assertRaises(BrokerError):
+                    broker(role, op, 13)
+            run.assert_not_called()
+            run.return_value.stdout = '{"ok":true,"mailbox":"guest-13@test.invalid"}'
+            broker('create', 'create', 13, domain=DOMAIN, username='guest-13', password=PASSWORD)
+            run.assert_called_once()
+            module.config_column('allow_guest_mailboxes').val('0')
+            self.assertFalse(module.can_create_mailbox(user))
+
     def test_domain_validation(self):
         for value in ('', None, 'Example.org', 'a-b.sub.example.org'):
             self.assertTrue(GDT_Domain('domain').validate(value))
@@ -208,6 +256,51 @@ class MailboxTest(unittest.TestCase):
                          self.db.execute('SELECT source,destination FROM aliases').fetchall())
         self.assertEqual([('synthetic-hash',)], self.db.execute('SELECT password FROM users').fetchall())
         self.assertEqual('alice@test.invalid', self.run_request('owner', op='status', owner=1)['mailbox'])
+
+    def test_guest_creation_is_opt_in_and_owner_scoped(self):
+        module = module_mail_accounts()
+        module.config_column('mail_domain').val(DOMAIN)
+        method = object.__new__(create)
+        method.gdo_module = Mock(return_value=module)
+        user = method._env_user = Mock()
+        user.get_id.return_value = '12'
+        user.is_authenticated.return_value = True
+        user.is_deleted.return_value = user.is_member.return_value = False
+        user.get_user_type.return_value = 'guest'
+        user.get_server.return_value.get_connector_name.return_value = 'Web'
+        user.get_name.return_value = '~Alice~'
+        user.get_mail.return_value = None
+        method._raw_args = SimpleNamespace(args={'mail_price': ['0']})
+        method.param_val = dict(gdo_password='web', mail_password=PASSWORD, repeat_password=PASSWORD).get
+        method.forget, method.msg, method.err, method.setup_result = Mock(), Mock(), Mock(), Mock()
+        method.reauthenticated = Mock(return_value=True)
+        with (patch.object(module, 'mailboxes_enabled', return_value=True) as enabled,
+              patch('gdo.mail_accounts.module_mail_accounts.pilot', return_value={}) as pilot,
+              patch('gdo.mail_accounts.method.reset.GDO_MailResetBudget.take', return_value=True),
+              patch('gdo.mail_accounts.activation.broker', return_value={'mailbox': 'guest-12@test.invalid'}) as call):
+            self.assertFalse(method.allowed_account(user))
+            module.config_column('allow_guest_mailboxes').val('1')
+            self.assertTrue(method.allowed_account(user))
+            self.assertFalse(module.is_web_member(user))
+            self.assertTrue(module.can_reset_mailbox(user))
+            pilot.return_value = {'owners': [13]}
+            self.assertFalse(module.can_reset_mailbox(user))
+            self.assertFalse(method.allowed_account(user))
+            pilot.return_value = {}
+            enabled.return_value = False
+            self.assertFalse(method.allowed_account(user))
+            enabled.return_value = True
+            user.is_authenticated.return_value = False
+            self.assertFalse(method.allowed_account(user))
+            user.is_authenticated.return_value = True
+            asyncio.run(method.form_submitted())
+            call.assert_called_once_with('create', 'create', 12, domain=DOMAIN, username='guest-12', password=PASSWORD)
+            method.setup_result.assert_called_once_with('guest-12@test.invalid')
+            user.is_member.return_value = True
+            user.get_name.return_value = 'Alice'
+            asyncio.run(method.form_submitted())
+            method.err.assert_called_with('err_mail_alias_contact')
+            call.assert_called_once()
 
     def test_self_service_form_and_debit(self):
         method = object.__new__(create)
@@ -334,6 +427,7 @@ class MailboxTest(unittest.TestCase):
 
     def test_secrets_in_the_url_and_uncanonical_post_routes_are_rejected(self):
         method = object.__new__(reset)
+        method.allowed_account = Mock(return_value=True)
         method._env_user = SimpleNamespace(is_authenticated=lambda: True, is_member=lambda: True,
                                            is_deleted=lambda: False)
         method._raw_args = SimpleNamespace(args={})
@@ -353,7 +447,8 @@ class MailboxTest(unittest.TestCase):
 
     def test_web_handler_ignores_forged_target_and_uses_session_owner(self):
         method = object.__new__(reset)
-        method._env_user = SimpleNamespace(get_id=lambda: 1, get_mail=lambda: 'me@elsewhere.invalid')
+        method._env_user = SimpleNamespace(get_id=lambda: 1, get_mail=lambda: 'me@elsewhere.invalid',
+                                           is_member=lambda: True)
         values = {'gdo_password': 'current GDO password', 'mail_password': PASSWORD,
                   'repeat_password': PASSWORD, 'owner_id': '2', 'mailbox': 'bob@test.invalid'}
         method.param_val = values.get
@@ -375,6 +470,46 @@ class MailboxTest(unittest.TestCase):
                          [('owner', 'status', 1), ('owner', 'reset', 1)])
         self.assertEqual(call.call_args.kwargs, {'password': PASSWORD})
         method.forget.assert_called_once()
+
+    def test_guest_reset_requires_guest_password_but_not_external_contact(self):
+        module = module_mail_accounts()
+        method = object.__new__(reset)
+        method.gdo_module = Mock(return_value=module)
+        user = method._env_user = Mock()
+        user.get_id.return_value = '12'
+        user.get_user_type.return_value = 'guest'
+        user.is_authenticated.return_value = True
+        user.is_deleted.return_value = user.is_member.return_value = False
+        user.get_server.return_value.get_connector_name.return_value = 'Web'
+        user.get_mail.return_value = None
+        method.param_val = dict(gdo_password='guest login', mail_password=PASSWORD,
+                                repeat_password=PASSWORD, owner_id='13').get
+        method.forget, method.msg, method.err, method.get_form = Mock(), Mock(), Mock(), Mock()
+        method.reauthenticated = Mock(return_value=False)
+        target = 'gdo.mail_accounts.method.reset'
+        with (patch.object(module, 'mailboxes_enabled', return_value=True),
+              patch('gdo.mail_accounts.module_mail_accounts.pilot', return_value={}),
+              patch(f'{target}.GDO_MailResetBudget.take', return_value=True),
+              patch(f'{target}.broker', return_value={'mailbox': 'guest-12@test.invalid'}) as call,
+              patch(f'{target}.Mail') as mail, patch(f'{target}.Logger'),
+              patch.object(reset, 'render_page')):
+            module.config_column('allow_guest_mailboxes').val('0')
+            self.assertFalse(method.allowed_account(user))
+            module.config_column('allow_guest_mailboxes').val('1')
+            self.assertTrue(method.allowed_account(user))
+            asyncio.run(method.form_submitted())
+            method.err.assert_called_with('err_mail_accounts_reauth')
+            call.assert_not_called()
+            method.reauthenticated.return_value = True
+            asyncio.run(method.form_submitted())
+            call.assert_called_with('owner', 'reset', 12, password=PASSWORD)
+            method.msg.assert_called_with('msg_mail_accounts_password')
+            mail.assert_not_called()
+            user.is_member.return_value = True
+            call.reset_mock()
+            asyncio.run(method.form_submitted())
+            method.err.assert_called_with('err_mail_accounts_contact')
+            call.assert_called_once_with('owner', 'status', 12)
 
 
 if __name__ == '__main__':

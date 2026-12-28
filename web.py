@@ -26,9 +26,12 @@ class MailWebForm(MethodForm):
         form.href(self.href())
         super().gdo_create_form(form)
 
+    def allowed_account(self, user):
+        return user.is_member()
+
     def gdo_execute(self):
         if not (Application.IS_HTTP and Application.is_tls() and Application.is_html()
-                and self._env_user.is_authenticated() and self._env_user.is_member()
+                and self._env_user.is_authenticated() and self.allowed_account(self._env_user)
                 and not self._env_user.is_deleted()):
             Application.status('403 Forbidden')
             return self.empty()
