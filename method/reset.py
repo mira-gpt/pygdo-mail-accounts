@@ -3,6 +3,7 @@ from html import escape
 
 from gdo.base.Application import Application
 from gdo.base.Logger import Logger
+from gdo.base.Trans import t
 from gdo.mail.Mail import Mail
 from gdo.mail_accounts.GDO_MailResetBudget import GDO_MailResetBudget
 from gdo.mail_accounts.scripts.policy import external_contact, valid_password
@@ -11,19 +12,28 @@ from gdo.mail_accounts.web import MailWebForm, Secret
 from gdo.message.GDT_HTML import GDT_HTML
 
 
+class SetupInstructions(GDT_HTML):
+    def render_form(self):
+        return self.render_html()
+
+
 class PasswordForm(MailWebForm):
-    def _render_setup(self, form, mailbox):
+    def _render_setup(self, form, mailbox=None):
         mod = self.gdo_module()
-        host_imap = mod.get_config_val('imap_host') or ''
-        host_smtp = mod.get_config_val('smtp_host') or ''
-        imap = f'{host_imap}:{mod.get_config_val("imap_port")} (TLS)'
-        smtp = f'{host_smtp}:{mod.get_config_val("smtp_port")} (STARTTLS required)'
-        form.add_field(GDT_HTML().html(
-            f'<p>Mailbox and login: <strong>{escape(mailbox)}</strong><br>'
-            f'IMAP: {escape(imap)}<br>SMTP submission: {escape(smtp)}</p>'
-            if host_imap and host_smtp else
-            f'<p>Mailbox and login: <strong>{escape(mailbox)}</strong>. '
-            'IMAP and SMTP hosts have not been configured.</p>'))
+        login = mailbox or t('mail_setup_address')
+        servers = []
+        for protocol, security in (('imap', 'SSL/TLS'), ('smtp', 'STARTTLS')):
+            host = mod.get_config_val(f'{protocol}_host')
+            port = mod.get_config_val(f'{protocol}_port')
+            server = host or t('mail_setup_missing')
+            servers.append(f'<li><strong>{escape(t("mail_setup_" + protocol))}</strong>: '
+                           f'{escape(server)}, Port {escape(str(port or "—"))}, {security}</li>')
+        form.add_field(SetupInstructions().html(
+            f'<section><h3>{escape(t("mail_setup_title"))}</h3>'
+            f'<p>{escape(t("mail_setup_manual"))}</p>'
+            f'<ul>{"".join(servers)}</ul>'
+            f'<p><strong>{escape(t("mail_setup_login"))}</strong>: {escape(login)}<br>'
+            f'{escape(t("mail_setup_password"))}</p></section>'))
 
     def gdo_create_form(self, form):
         form.add_fields(

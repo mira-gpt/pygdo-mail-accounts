@@ -1,7 +1,9 @@
 import asyncio
 import json
 import sqlite3
+import tomllib
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -45,6 +47,27 @@ class MailboxTest(unittest.TestCase):
             CREATE TABLE gdo_mailbox_owner(owner_id INTEGER PRIMARY KEY, mailbox_id INTEGER UNIQUE);
         """)
         self.cursor = Cursor(self.db)
+
+    def test_mail_setup_instructions(self):
+        module = module_mail_accounts()
+        module.config_column('imap_host').val('imap.test.invalid')
+        module.config_column('smtp_port').val('1587')
+        method = object.__new__(create)
+        method.gdo_module = lambda: module
+        for language in ('de', 'en'):
+            path = Path(__file__).parents[1] / 'lang' / f'mail_accounts_{language}.toml'
+            labels = tomllib.loads(path.read_text(encoding='utf-8'))
+            with self.subTest(language=language), patch('gdo.mail_accounts.method.reset.t', labels.__getitem__):
+                form = Mock()
+                method._render_setup(form)
+                preview = form.add_field.call_args.args[0].render(Mode.render_form)
+                self.assertIn(labels['mail_setup_address'], preview)
+                self.assertIn(labels['mail_setup_missing'], preview)
+                self.assertIn('imap.test.invalid, Port 993, SSL/TLS', preview)
+                self.assertIn('Port 1587, STARTTLS', preview)
+                result = method.setup_result('a<b@test.invalid').get_fields()[0].render_html()
+                self.assertIn('a&lt;b@test.invalid', result)
+                self.assertIn(labels['mail_setup_password'], result)
 
     def run_request(self, role, **payload):
         request = parse_request(role, json.dumps(payload).encode())

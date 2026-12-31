@@ -11,6 +11,7 @@ class create(Activation, PasswordForm):
         return self.gdo_has_permission(user)
 
     def gdo_create_form(self, form):
+        self._render_setup(form)
         super().gdo_create_form(form)
         mod = self.gdo_module()
         if mod.aliases_enabled() and mod.is_web_member(self._env_user):
